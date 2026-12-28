@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import md.thomas.openoura.ble.BlePermissions
 import md.thomas.openoura.ble.RingSync
 import md.thomas.openoura.diag.Diagnostics
+import md.thomas.openoura.serversync.ServerSyncSection
 import md.thomas.openoura.store.RingKeyStore
 import md.thomas.openoura.store.isValidRingKey
 
@@ -142,6 +143,8 @@ fun SyncScreen(ring: RingSync, onBack: () -> Unit, onSynced: () -> Unit) {
                     ObsStat("next cursor", "${report.nextCursor}")
                 }
             }
+
+            ServerSyncSection()
 
             Rule("danger zone")
             ActionRow("Reset local sync database") { ring.resetLocalDatabase() }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import md.thomas.openoura.diag.Diagnostics.log
+import md.thomas.openoura.serversync.ServerSync
 import uniffi.oura_core.SyncReport
 
 /**
@@ -77,6 +78,7 @@ class RingSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
         }
         statuses.close()
         publisher.join()
+        ServerSync.enqueue(applicationContext)
 
         // Return success either way: the engine already ran its own in-run retries, and a
         // periodic worker reschedules itself in six hours regardless. Reporting `retry`
