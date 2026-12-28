@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import md.thomas.openoura.diag.Diagnostics.log
@@ -21,6 +22,7 @@ import uniffi.oura_core.RingSession
 object RingFlightMode {
     /** Seven days, the official app's default. */
     private const val MINUTES: UShort = 10_080u
+    private const val RECONNECT_DELAY_MS = 2_000L
     private const val AFTER_SYNC = "ring.flight-mode-after-sync"
 
     data class Result(val line: String, val ok: Boolean)
@@ -31,8 +33,26 @@ object RingFlightMode {
         Prefs.of(context).edit().putBoolean(AFTER_SYNC, on).apply()
     }
 
+    /**
+     * After a completed sync, over the link it used. The ring often hangs up when asked to
+     * authenticate a second time on one link, so a failure gets one more try on a new link.
+     */
+    internal suspend fun sendAfterSync(
+        context: Context,
+        session: RingSession,
+        transport: BleTransport,
+        key: String,
+    ): Result {
+        val first = send(session, key)
+        if (first.ok) return first
+        transport.disconnect()
+        delay(RECONNECT_DELAY_MS)
+        log("flight", "trying again on a new connection")
+        return connectAndSend(context, key)
+    }
+
     /** Over an open link. Never throws for a ring problem, so it cannot fail a finished sync. */
-    internal suspend fun send(session: RingSession, key: String): Result = try {
+    private suspend fun send(session: RingSession, key: String): Result = try {
         withContext(Dispatchers.IO) { session.enableFlightMode(key, MINUTES) }
         log("flight", "ring accepted flight mode")
         Result("flight mode on", true)
