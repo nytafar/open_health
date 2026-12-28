@@ -37,6 +37,10 @@ class RingSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     override suspend fun doWork(): Result = coroutineScope {
         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_SCHEDULED
+        if (source == SOURCE_SCHEDULED && RingFlightMode.isOn(applicationContext)) {
+            log("sync", "scheduled run skipped — the ring is in flight mode")
+            return@coroutineScope Result.success()
+        }
         // Promote to a foreground service up front so the ongoing notification shows for the
         // whole run and the drain is not killed when the app leaves the foreground.
         runCatching { setForeground(getForegroundInfo()) }
