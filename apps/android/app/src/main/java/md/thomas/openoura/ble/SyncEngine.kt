@@ -77,6 +77,16 @@ class SyncEngine(private val context: Context) {
 
         fun isRunning(): Boolean = runLock.isLocked
 
+        /** Run another ring operation under the sync lock; null if the ring is already in use. */
+        internal suspend fun <T : Any> exclusively(block: suspend () -> T): T? {
+            if (!runLock.tryLock()) return null
+            return try {
+                block()
+            } finally {
+                runLock.unlock()
+            }
+        }
+
         internal fun isAuthenticationFailure(message: String): Boolean {
             val s = message.lowercase()
             // Silence is a link problem, not a verdict on the key: worth another attempt.
@@ -266,7 +276,12 @@ class SyncEngine(private val context: Context) {
                         "OK — serial=${report.serial} inserted=${report.inserted} " +
                             "events=${report.eventsSynced} cursor=${report.nextCursor}"
                     )
-                    onStatus("synced — ${report.inserted} new events from ${report.serial}")
+                    val synced = "synced — ${report.inserted} new events from ${report.serial}"
+                    onStatus(synced)
+                    // Only here, with every event stored: the ring is unreachable afterwards.
+                    if (RingFlightMode.afterSync(context)) {
+                        onStatus("$synced · ${RingFlightMode.send(session, key).line}")
+                    }
                     return@coroutineScope report
                 } catch (e: Throwable) {
                     // The Rust layer packs the diagnostic detail (auth state, missing

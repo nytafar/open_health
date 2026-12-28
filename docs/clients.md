@@ -146,6 +146,12 @@ which is why Oura's own app has no per-night HRV trend either.
   export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
   resting HR, steps, calories, and distance.
 
+### Android-only, not on the web dashboard or iOS
+
+- **Ring flight mode** (`ui/FlightModeSection.kt`, `ble/RingFlightMode.kt`): turn it on from a
+  button or after every sync. iOS can call the same `RingSession.enable_flight_mode`; its
+  bindings and UI are not updated yet.
+
 ### Android-specific divergences (deliberate, not bugs)
 
 - **Typography**: iOS uses New York (system serif) and SF Mono. Neither exists on Android, so
