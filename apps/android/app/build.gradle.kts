@@ -148,3 +148,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }
+
+// nytafar's own build: a separate id, so it installs beside the upstream app. Kept in its
+// own block, away from the version lines upstream changes in every release.
+android.defaultConfig.applicationId = "io.github.nytafar.openhealth"
