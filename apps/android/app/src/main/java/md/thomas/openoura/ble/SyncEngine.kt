@@ -280,7 +280,9 @@ class SyncEngine(private val context: Context) {
                     onStatus(synced)
                     // Only here, with every event stored: the ring is unreachable afterwards.
                     if (RingFlightMode.afterSync(context)) {
-                        onStatus("$synced · ${RingFlightMode.send(session, key).line}")
+                        onStatus("$synced · turning on flight mode…")
+                        val flight = RingFlightMode.sendAfterSync(context, session, t, key)
+                        onStatus("$synced · ${flight.line}")
                     }
                     return@coroutineScope report
                 } catch (e: Throwable) {
