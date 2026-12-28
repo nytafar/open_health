@@ -21,6 +21,7 @@ mod game;
 mod gui;
 mod motion_server;
 mod pyrunner;
+mod receive;
 mod viz;
 
 fn parse_tz_offset(value: &str) -> std::result::Result<f64, String> {
@@ -131,6 +132,16 @@ enum Command {
     Events,
     /// Re-run decoders over already-stored raw event bodies (offline).
     Redecode,
+    /// Receive raw ring records from the phone app into the database, over HTTP on
+    /// 127.0.0.1. Put a TLS reverse proxy in front (see docs/server-sync.md).
+    Receive {
+        /// Local HTTP port.
+        #[arg(long, default_value_t = 8091)]
+        port: u16,
+        /// File holding the bearer token the phone must send (at least 32 characters).
+        #[arg(long, env = "OURA_RECEIVE_TOKEN_FILE")]
+        token_file: PathBuf,
+    },
     /// RData bulk raw-sampler control: `state` (read), `stop`/`clear` (teardown),
     /// `probe` (arm ACM-50 ~30 s, measure data rate + battery, auto-teardown).
     /// `probe` writes a persistent flash session but always tears itself down
@@ -521,6 +532,7 @@ async fn main() -> Result<()> {
             println!("Re-decoded {decoded}/{total} stored events.");
             Ok(())
         }
+        Command::Receive { port, token_file } => receive::serve(*port, &cli.db, token_file),
         Command::Features {
             enable_hr,
             enable_spo2,

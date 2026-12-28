@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "devices": [
+    {
+      "serial": "TEST0001",
+      "hardware_id": "BLB_03",
+      "firmware": "2.0.0",
+      "api_version": "1.0.0",
+      "mac": null,
+      "product_code": "0102ff",
+      "updated_unix": 1789056500
+    }
+  ],
+  "events": [
+    {
+      "serial": "TEST0001",
+      "tag": 65,
+      "ring_timestamp": 100,
+      "body": "0400000038020114010001020100",
+      "captured_unix": 1789056420
+    },
+    {
+      "serial": "TEST0001",
+      "tag": 66,
+      "ring_timestamp": 200,
+      "body": "a4b3a26a00000000",
+      "captured_unix": 1789056420
+    },
+    {
+      "serial": "TEST0001",
+      "tag": 250,
+      "ring_timestamp": 300,
+      "body": "",
+      "captured_unix": 1789056421
+    }
+  ],
+  "phone_anchors": [
+    {
+      "serial": "TEST0001",
+      "ring_timestamp": 300,
+      "unix_time": 1789056420,
+      "captured_unix": 1789056421
+    }
+  ]
+}
