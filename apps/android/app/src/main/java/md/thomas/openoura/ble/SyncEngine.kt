@@ -51,6 +51,15 @@ class SyncEngine(private val context: Context) {
          */
         const val AUTOMATIC_SYNC_COOLDOWN_MS = 3L * 60 * 1000
 
+        /**
+         * Stop after this many failed searches in a row. More attempts are for resuming a
+         * sync the ring dropped, not for a ring that is out of reach.
+         */
+        private const val MAX_FAILED_SEARCHES = 2
+
+        /** Opening the app with the ring in flight mode: enough to notice it on its charger. */
+        private const val FLIGHT_MODE_SEARCH_MS = 20_000L
+
         private const val FAILED_ATTEMPT_COOLDOWN_MS = 60L * 1000
 
         /** Manual/automatic/resume keep the original fixed 3 s pause between attempts. */
@@ -213,6 +222,10 @@ class SyncEngine(private val context: Context) {
         // to the background alongside the foreground service WorkManager runs us on.
         WakeLockOwner.acquire(context, "ring-sync")
         var pump: Job? = null
+        var failedSearches = 0
+        val searchMs =
+            if (source == "automatic" && RingFlightMode.isOn(context)) FLIGHT_MODE_SEARCH_MS
+            else BleTransport.DEFAULT_TIMEOUT_MS
         try {
             // The drain checkpoints its cursor after every batch, so each retry RESUMES
             // where the link dropped rather than starting over — reconnect-and-retry is
@@ -233,7 +246,9 @@ class SyncEngine(private val context: Context) {
                 val t = BleTransport(context, nameContains = "Oura")
                 transport = t
                 try {
-                    t.connect()
+                    t.connect(searchMs)
+                    failedSearches = 0
+                    RingFlightMode.onConnected(context)
                 } catch (e: Throwable) {
                     log("sync", "BLE connect FAILED: $e")
                     // The ring advertises reliably only ON its charger (low-power adv when
@@ -245,6 +260,7 @@ class SyncEngine(private val context: Context) {
                     )
                     t.shutdown()
                     transport = null
+                    if (++failedSearches >= MAX_FAILED_SEARCHES) break
                     continue
                 }
                 log("sync", "BLE link ready — creating RingSession + inbound-frame pump")
@@ -325,10 +341,10 @@ class SyncEngine(private val context: Context) {
                     "automatic" -> "automatic sync couldn't reach the ring — tap the sync icon for details"
                     "resume" -> "couldn't resume the interrupted sync — it will retry when you return to the app"
                     "scheduled" -> "scheduled sync couldn't reach the ring — it will try again in a few hours"
-                    else -> "sync failed after $maxAttempts attempts — progress is saved, run sync again to resume"
+                    else -> "sync did not finish — put the ring on its charger and try again; progress is saved"
                 }
             )
-            log("sync", "giving up after $maxAttempts attempts — cursor is checkpointed, next sync resumes")
+            log("sync", "giving up — cursor is checkpointed, next sync resumes")
             return@coroutineScope null
         } finally {
             // Cancel the pump and drop the ring's single BLE link before releasing the lock:

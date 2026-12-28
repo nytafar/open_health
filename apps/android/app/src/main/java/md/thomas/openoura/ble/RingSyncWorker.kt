@@ -38,6 +38,10 @@ class RingSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     override suspend fun doWork(): Result = coroutineScope {
         val source = inputData.getString(KEY_SOURCE) ?: SOURCE_SCHEDULED
+        if (source == SOURCE_SCHEDULED && RingFlightMode.isOn(applicationContext)) {
+            log("sync", "scheduled run skipped — the ring is in flight mode")
+            return@coroutineScope Result.success()
+        }
         // Gate: never escalate to the connectedDevice foreground service without the BLE
         // grants. On API 34+ starting that type unheld throws SecurityException and kills the
         // process (observed after `pm clear`, before any permission flow). Without the grants

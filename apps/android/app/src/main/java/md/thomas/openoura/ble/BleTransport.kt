@@ -19,6 +19,7 @@ import android.os.HandlerThread
 import android.os.ParcelUuid
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.suspendCancellableCoroutine
 import md.thomas.openoura.diag.Diagnostics.log
@@ -69,7 +70,7 @@ sealed class BleError(message: String) : Exception(message) {
      */
     class TimedOut(stage: String) : BleError("timed out while $stage")
 
-    class Gatt(operation: String, status: Int) : BleError("$operation failed (GATT status $status)")
+    class Gatt(operation: String, val status: Int) : BleError("$operation failed (GATT status $status)")
 }
 
 /**
@@ -160,6 +161,11 @@ class BleTransport(
          * alone was routinely not enough. Same budget as iOS.
          */
         const val DEFAULT_TIMEOUT_MS = 50_000L
+
+        /** Our marker for a write the Bluetooth stack refused to start. */
+        private const val STATUS_NOT_STARTED = -1
+        private const val MAX_WRITE_RETRIES = 10
+        private const val WRITE_RETRY_MS = 100L
 
         /**
          * Extended history data is `0x2f … 0x43`; legacy history packets use event tags
@@ -657,6 +663,20 @@ class BleTransport(
      * before sending the next. Resolved in `onCharacteristicWrite`.
      */
     suspend fun write(data: ByteArray) {
+        // Another app on the same bonded ring can hold the stack for a moment. A rejected
+        // call never left the phone, so repeating it cannot send the request twice.
+        repeat(MAX_WRITE_RETRIES) {
+            try {
+                return writeOnce(data)
+            } catch (e: BleError.Gatt) {
+                if (e.status != STATUS_NOT_STARTED) throw e
+                delay(WRITE_RETRY_MS)
+            }
+        }
+        writeOnce(data)
+    }
+
+    private suspend fun writeOnce(data: ByteArray) {
         val g = gatt ?: throw BleError.NoWriteCharacteristic
         val wc = writeChar ?: throw BleError.NoWriteCharacteristic
         suspendCancellableCoroutine { cont ->
@@ -681,7 +701,7 @@ class BleTransport(
                     g.writeCharacteristic(wc)
                 }
             }
-            if (!ok) finishWrite(Result.failure(BleError.Gatt("writeCharacteristic", -1)))
+            if (!ok) finishWrite(Result.failure(BleError.Gatt("writeCharacteristic", STATUS_NOT_STARTED)))
         }
     }
 

@@ -23,6 +23,7 @@ object RingFlightMode {
     /** Seven days, the official app's default. */
     private const val MINUTES: UShort = 10_080u
     private const val RECONNECT_DELAY_MS = 2_000L
+    private const val ON_UNTIL = "ring.flight-mode-until"
     private const val AFTER_SYNC = "ring.flight-mode-after-sync"
 
     data class Result(val line: String, val ok: Boolean)
@@ -33,9 +34,19 @@ object RingFlightMode {
         Prefs.of(context).edit().putBoolean(AFTER_SYNC, on).apply()
     }
 
+    /** The ring accepted flight mode and has not been reached since. */
+    fun isOn(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs < Prefs.of(context).getLong(ON_UNTIL, 0L)
+
+    /** A ring that answers is not in flight mode. */
+    internal fun onConnected(context: Context) {
+        Prefs.of(context).edit().remove(ON_UNTIL).apply()
+    }
+
     /**
-     * After a completed sync, over the link it used. The ring often hangs up when asked to
-     * authenticate a second time on one link, so a failure gets one more try on a new link.
+     * After a completed sync, over the link it used. The ring sometimes hangs up at this point (seen
+     * with the official app active on the same phone), so a failure gets one more try on a
+     * new link.
      */
     internal suspend fun sendAfterSync(
         context: Context,
@@ -43,7 +54,7 @@ object RingFlightMode {
         transport: BleTransport,
         key: String,
     ): Result {
-        val first = send(session, key)
+        val first = send(context, session, key)
         if (first.ok) return first
         transport.disconnect()
         delay(RECONNECT_DELAY_MS)
@@ -52,8 +63,11 @@ object RingFlightMode {
     }
 
     /** Over an open link. Never throws for a ring problem, so it cannot fail a finished sync. */
-    private suspend fun send(session: RingSession, key: String): Result = try {
+    private suspend fun send(context: Context, session: RingSession, key: String): Result = try {
         withContext(Dispatchers.IO) { session.enableFlightMode(key, MINUTES) }
+        Prefs.of(context).edit()
+            .putLong(ON_UNTIL, System.currentTimeMillis() + MINUTES.toLong() * 60_000)
+            .apply()
         log("flight", "ring accepted flight mode")
         Result("flight mode on", true)
     } catch (e: CancellationException) {
@@ -83,7 +97,7 @@ object RingFlightMode {
                 transport.notifications().consumeEach { session.pushFrame(it) }
             }
             try {
-                send(session, key)
+                send(context, session, key)
             } finally {
                 pump.cancel()
                 pump.join()
