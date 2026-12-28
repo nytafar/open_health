@@ -58,6 +58,7 @@ import md.thomas.openoura.ble.switchOn
 import md.thomas.openoura.diag.Diagnostics
 import md.thomas.openoura.store.DatabaseExport
 import md.thomas.openoura.store.DatabaseImport
+import md.thomas.openoura.serversync.ServerSyncSection
 import md.thomas.openoura.store.RingKeyStore
 import md.thomas.openoura.store.isValidRingKey
 
@@ -509,6 +510,8 @@ fun SyncScreen(ring: RingSync, onBack: () -> Unit, onSynced: () -> Unit) {
             importNote?.let {
                 Text(it, fontFamily = Obs.ui, fontSize = 11.sp, color = colors.ink2)
             }
+
+            ServerSyncSection()
 
             Rule("danger zone")
             ActionRow("Reset local sync database") { ring.resetLocalDatabase() }

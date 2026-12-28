@@ -146,6 +146,12 @@ which is why Oura's own app has no per-night HRV trend either.
   export of workouts (add/remove as detections change), sleep stages, heart rate, HRV,
   resting HR, steps, calories, and distance.
 
+### Android-only: optional upload to your own server
+
+`serversync/` can send the raw records to a server the user runs (`oura receive`), so a
+second copy exists outside the phone. Off by default. iOS has no counterpart yet; the format
+in [server-sync.md](server-sync.md) is client-neutral.
+
 ### Android-specific divergences (deliberate, not bugs)
 
 - **Typography**: iOS uses New York (system serif) and SF Mono. Neither exists on Android, so
