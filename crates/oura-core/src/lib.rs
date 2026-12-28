@@ -841,6 +841,22 @@ impl RingSession {
         }
     }
 
+    /// Turn the ring's radio off for `minutes`, while it keeps measuring. The link drops
+    /// and the ring stays unreachable until it is put on its charger or the time is up,
+    /// so call this only after a completed `sync`.
+    pub async fn enable_flight_mode(&self, key_hex: String, minutes: u16) -> Result<(), SyncError> {
+        let mut stop = self.stop.subscribe();
+        if let Some(reason) = stop.borrow().clone() {
+            return Err(SyncError::Interrupted { reason });
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => Err(SyncError::Interrupted {
+                reason: stop.borrow().clone().unwrap_or_else(|| "cancelled".into()) }),
+            result = self.enable_flight_mode_inner(key_hex, minutes) => result,
+        }
+    }
+
     /// Ask the ring which mode each listed feature runs in (`GetFeatureStatus`).
     /// Best-effort by design: firmware that never answers yields `mode: None`
     /// rather than an error, so the app can still render its honest fallback.
@@ -997,6 +1013,41 @@ impl RingSession {
         )
         .await;
         Ok(serial)
+    }
+
+    async fn enable_flight_mode_inner(
+        &self,
+        key_hex: String,
+        minutes: u16,
+    ) -> Result<(), SyncError> {
+        const REQUEST: u8 = 0x26;
+        const RESPONSE: u8 = 0x27;
+        let fail = SyncError::Failed;
+        let key = parse_key(&key_hex)
+            .ok_or_else(|| fail("auth key must be 32 hex chars".into()))?;
+        let client = OuraClient::new(FfiTransport {
+            tx: self.tx.clone(),
+            writer: self.writer.clone(),
+        });
+        client
+            .authenticate(&key)
+            .await
+            .map_err(|e| fail(format!("authenticating before flight mode: {e}")))?;
+        let [low, high] = minutes.to_le_bytes();
+        let frames = oura_link::transport::transact_until(
+            client.transport(),
+            &[REQUEST, 2, low, high],
+            std::time::Duration::from_secs(3),
+            |frame| frame.first() == Some(&RESPONSE),
+        )
+        .await
+        .map_err(|e| fail(format!("requesting flight mode: {e}")))?;
+        match frames.iter().find(|f| f.first() == Some(&RESPONSE)).map(|f| f.get(2)) {
+            Some(Some(0)) => Ok(()),
+            Some(Some(status)) => Err(fail(format!("the ring refused, status 0x{status:02x}"))),
+            Some(None) => Err(fail("the ring sent an incomplete answer".into())),
+            None => Err(fail("the ring did not answer".into())),
+        }
     }
 
     async fn pair_inner(
@@ -1273,6 +1324,47 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(result, Err(SyncError::Interrupted { reason }) if reason == "background"));
+    }
+
+    /// Accepts any key, then answers the flight-mode request with `reply`.
+    struct FlightModeRing {
+        tx: broadcast::Sender<Vec<u8>>,
+        reply: Vec<u8>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl BleWriter for FlightModeRing {
+        fn write(&self, data: Vec<u8>) {
+            let answer = match (data[0], data.get(2)) {
+                (0x2f, Some(0x2b)) => [&[0x2f, 0x10, 0x2c][..], &[7; 15]].concat(),
+                (0x2f, Some(0x2d)) => vec![0x2f, 0x02, 0x2e, 0x00],
+                _ => self.reply.clone(),
+            };
+            self.writes.lock().unwrap().push(data);
+            let _ = self.tx.send(answer);
+        }
+    }
+
+    async fn flight_mode_against(reply: &[u8]) -> (Result<(), SyncError>, Vec<u8>) {
+        let (tx, _) = broadcast::channel(16);
+        let (stop, _) = watch::channel(None);
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let writer = FlightModeRing { tx: tx.clone(), reply: reply.to_vec(), writes: writes.clone() };
+        let session = RingSession { stop, tx, writer: Arc::new(writer) };
+        let result = session
+            .enable_flight_mode("0123456789abcdef0123456789abcdef".into(), 10_080)
+            .await;
+        let last = writes.lock().unwrap().last().cloned().unwrap();
+        (result, last)
+    }
+
+    #[tokio::test]
+    async fn flight_mode_sends_the_duration_and_accepts_only_status_zero() {
+        let (result, sent) = flight_mode_against(&[0x27, 0x01, 0x00]).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(sent, [0x26, 0x02, 0x60, 0x27]);
+        for reply in [&[0x27, 0x01, 0x01][..], &[0x27, 0x00]] {
+            assert!(flight_mode_against(reply).await.0.is_err(), "{reply:02x?}");
+        }
     }
 
     #[test]

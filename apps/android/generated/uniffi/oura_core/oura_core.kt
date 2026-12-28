@@ -805,6 +805,8 @@ internal open class UniffiVTableCallbackInterfaceSyncProgressListener(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -834,6 +836,8 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_oura_core_fn_method_ringsession_cancel(`ptr`: Pointer,`reason`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_oura_core_fn_method_ringsession_enable_flight_mode(`ptr`: Pointer,`keyHex`: RustBuffer.ByValue,`minutes`: Short,
+    ): Long
     fun uniffi_oura_core_fn_method_ringsession_factory_reset(`ptr`: Pointer,`keyHex`: RustBuffer.ByValue,`confirmSerial`: RustBuffer.ByValue,
     ): Long
     fun uniffi_oura_core_fn_method_ringsession_feature_modes_status(`ptr`: Pointer,`keyHex`: RustBuffer.ByValue,`features`: RustBuffer.ByValue,
@@ -1012,6 +1016,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_oura_core_checksum_method_ringsession_cancel(
     ): Short
+    fun uniffi_oura_core_checksum_method_ringsession_enable_flight_mode(
+    ): Short
     fun uniffi_oura_core_checksum_method_ringsession_factory_reset(
     ): Short
     fun uniffi_oura_core_checksum_method_ringsession_feature_modes_status(
@@ -1084,6 +1090,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_method_ringsession_cancel() != 11635.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_oura_core_checksum_method_ringsession_enable_flight_mode() != 49012.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_oura_core_checksum_method_ringsession_factory_reset() != 9780.toShort()) {
@@ -1634,6 +1643,13 @@ public interface RingSessionInterface {
     fun `cancel`(`reason`: kotlin.String)
     
     /**
+     * Turn the ring's radio off for `minutes`, while it keeps measuring. The link drops
+     * and the ring stays unreachable until it is put on its charger or the time is up,
+     * so call this only after a completed `sync`.
+     */
+    suspend fun `enableFlightMode`(`keyHex`: kotlin.String, `minutes`: kotlin.UShort)
+    
+    /**
      * **DESTRUCTIVE.** Wipe the ring back to factory state: the installed auth key,
      * every BLE bond, the on-ring event buffer and the anthropometric profile are
      * erased. Sync first — anything still only on the ring is lost.
@@ -1804,6 +1820,33 @@ open class RingSession: Disposable, AutoCloseable, RingSessionInterface {
     }
     
     
+
+    
+    /**
+     * Turn the ring's radio off for `minutes`, while it keeps measuring. The link drops
+     * and the ring stays unreachable until it is put on its charger or the time is up,
+     * so call this only after a completed `sync`.
+     */
+    @Throws(SyncException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `enableFlightMode`(`keyHex`: kotlin.String, `minutes`: kotlin.UShort) {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_oura_core_fn_method_ringsession_enable_flight_mode(
+                thisPtr,
+                FfiConverterString.lower(`keyHex`),FfiConverterUShort.lower(`minutes`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_oura_core_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        SyncException.ErrorHandler,
+    )
+    }
 
     
     /**

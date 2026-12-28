@@ -355,6 +355,8 @@ fun SyncScreen(ring: RingSync, onBack: () -> Unit, onSynced: () -> Unit) {
                 color = colors.ink2,
             )
 
+            FlightModeSection(syncing = ring.busy)
+
             Rule("ring auth key")
             BasicTextField(
                 value = key,
