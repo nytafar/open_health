@@ -33,9 +33,11 @@ so. To stage with Oura's own validated model instead:
      sleepstaging_2_6_0_classifier.bin   # required — the NSSA stager loads both
    ```
 
-   and, for the other panels, `cva_2_1_0.pt`, `daily_medians_1_1_0.pt`,
-   `sleepnet_bdi_0_4_0.pt`, `automatic_activity_detection_3_1_11.pt`,
-   `illness_detection_0_5_1.pt`. `notes/models/` is gitignored. Any other layout:
+   and, for the other panels, `cva_2_1_0.pt` or `cva_1_3_0.pt`, `daily_medians_1_1_0.pt`,
+   `sleepnet_bdi_0_4_0.pt`, `automatic_activity_detection_3_1_15.pt` (or `3_1_12`, `3_1_11`)
+   with `steps_motion_decoder_2_0_0.pt`, and `illness_detection_0_5_1.pt`. App 7.36 no longer
+   ships `cva_2_1_0`; use its `cva_1_3_0` (50 Hz rings), not `cva_2_1_5`, see
+   [model-runners.md](../docs/model-runners.md). `notes/models/` is gitignored. Any other layout:
    `export OURA_MODELS_DIR=/absolute/path/to/models` (a sibling
    `../open_oura/notes/models/` is detected automatically).
 
@@ -44,7 +46,7 @@ so. To stage with Oura's own validated model instead:
    ```bash
    python3 -m venv .venv
    .venv/bin/pip install -r requirements.txt   # bleak + pycryptodome (BLE sync)
-   .venv/bin/pip install torch numpy           # torch 2.9 recommended
+   .venv/bin/pip install 'torch==2.9.*' numpy           # torch 2.9; 2.16 has no `torch.jit.load`
    ```
 
    The CLI auto-discovers `./.venv/bin/python` (or `.venv/Scripts/python.exe` on
