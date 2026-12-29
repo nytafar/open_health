@@ -1,6 +1,6 @@
 """Epoch-aware ring deciseconds -> wall clock, anchored by time-sync and RTC events."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 import json
 
 EPOCH_RESET_SLACK_DS = 6 * 3600 * 10
@@ -13,14 +13,56 @@ ANCHOR_AGREEMENT_S = 30 * 60
 ANCHOR_AGREEMENT_FRACTION = 0.02
 
 
+class _Anchors:
+    """One list of `(ds, unix)` anchors, indexed for binary search. The runners date every
+    stored event, so scanning all anchors per event is quadratic in the history."""
+
+    def __init__(self, anchors):
+        self.sorted = sorted(anchors)
+        self.ds = [a for a, _ in self.sorted]
+        self._first = {}  # ds -> (position in the original list, anchor)
+        for position, anchor in enumerate(anchors):
+            self._first.setdefault(anchor[0], (position, anchor))
+
+    def __bool__(self):
+        return bool(self.sorted)
+
+    def any_in(self, low, high):
+        """Whether an anchor lies in `[low, high)`; None leaves that side open."""
+        idx = 0 if low is None else bisect_left(self.ds, low)
+        return idx < len(self.ds) and (high is None or self.ds[idx] < high)
+
+    def nearest(self, ds):
+        """The anchor closest to `ds`; on a tie the one listed first."""
+        idx = bisect_left(self.ds, ds)
+        around = [self._first[self.ds[i]] for i in (idx - 1, idx) if 0 <= i < len(self.ds)]
+        return min(around, key=lambda hit: (abs(hit[1][0] - ds), hit[0]))[1]
+
+
+class _Epoch(list):
+    """A boot epoch (layout: see build_epochs) with its anchor indexes, built on first use."""
+
+    index = None
+
+
+def _index(e):
+    """`(all anchors, ring anchors, sorted ring_start ds)` of an epoch."""
+    index = getattr(e, "index", None)
+    if index is None:
+        index = (_Anchors(e[5]), _Anchors(e[7] if len(e) > 7 else []), sorted(e[6]))
+        if isinstance(e, _Epoch):
+            e.index = index
+    return index
+
+
 def bracket(anchors, ds):
     """How the anchors on either side of `ds` relate: `("consistent", None)`, `("stalled",
     (before, after))` when the counter lost time between them (ring off; the later
     anchor's offset applies from the stall on), or `("erratic", None)` when the counter
     ran faster than wall time (nothing between them is datable). Outside the anchored
     range the nearest anchor extrapolates as usual."""
-    anchors = sorted(anchors)
-    idx = next((i for i, (a, _) in enumerate(anchors) if a >= ds), len(anchors))
+    idx = bisect_left(anchors.ds, ds)
+    anchors = anchors.sorted
     if idx == 0 or idx >= len(anchors):
         return "consistent", None
     prev, nxt = anchors[idx - 1], anchors[idx]
@@ -45,26 +87,18 @@ def clock_events_relation(con):
 
 
 def _active_anchors(e, ds):
-    ring_anchors = e[7] if len(e) > 7 else []
+    anchors, ring_anchors, boots = _index(e)
     if not ring_anchors:
-        return e[5]
-    boots = e[6]
-    before = [b for b in boots if b <= ds]
-    after = [b for b in boots if b > ds]
-    boot_before = max(before) if before else None
-    boot_after = min(after) if after else None
-    if any(
-        (boot_before is None or a[0] >= boot_before)
-        and (boot_after is None or a[0] < boot_after)
-        for a in ring_anchors
-    ):
-        return ring_anchors
-    return e[5]
+        return anchors
+    idx = bisect_right(boots, ds)
+    boot_before = boots[idx - 1] if idx else None
+    boot_after = boots[idx] if idx < len(boots) else None
+    return ring_anchors if ring_anchors.any_in(boot_before, boot_after) else anchors
 
 
 def _interpolate_consistent(anchors, ds, fallback):
-    s = sorted(anchors)
-    idx = bisect_left(s, (ds, -10**18))
+    s = anchors.sorted
+    idx = bisect_left(anchors.ds, ds)
     if idx == 0 or idx >= len(s):
         return fallback
     nxt, prev = s[idx], s[idx - 1]
@@ -101,7 +135,7 @@ def build_epochs(rows):
                 e[1], e[2] = ds, cu
             e[0], e[3], e[4] = min(e[0], ds), min(e[3], cu), max(e[4], cu)
         else:
-            epochs.append([ds, ds, cu, cu, cu, [], [], []])
+            epochs.append(_Epoch([ds, ds, cu, cu, cu, [], [], []]))
         if tag == 0x41:
             epochs[-1][6].append(ds)
         if tag in (0x42, 0x85) and js:
@@ -136,7 +170,7 @@ def make_unix_s(epochs):
             e = epochs[-1]
         active = _active_anchors(e, ds)
         if active:
-            anchor_ds, anchor_unix = min(active, key=lambda a: abs(a[0] - ds))
+            anchor_ds, anchor_unix = active.nearest(ds)
             nearest_predicted = anchor_unix + (ds - anchor_ds) / 10.0
             kind, pair = bracket(active, ds)
             if kind == "stalled":
@@ -198,7 +232,7 @@ def undated_reason(epochs, ds, captured_unix):
             if boots and min(boots) <= ds < max(boots):
                 return "ambiguous_reboot_stall"
             return None
-        anchor_ds, anchor_unix = min(active, key=lambda a: abs(a[0] - ds))
+        anchor_ds, anchor_unix = active.nearest(ds)
         nearest_predicted = anchor_unix + (ds - anchor_ds) / 10.0
         predicted = _interpolate_consistent(active, ds, nearest_predicted)
         if predicted <= captured_unix + FUTURE_SLACK_S:
