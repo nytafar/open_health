@@ -236,7 +236,8 @@ upstream clang lacks, while a distro clang ships no compiler-rt or libunwind for
   the scoreable one and explains the copy-number / structural-variant files instead of
   scoring them to noise.
 
-  *Network note:* this is the **only** outbound request in the whole app. It fetches
+  *Network note:* this is the only outbound request the web dashboard makes (Android can also
+  upload to your own server, see [server-sync.md](server-sync.md), off by default). It fetches
   **public** PGS score *definitions* on explicit user action; the genome never leaves the
   machine.
 
