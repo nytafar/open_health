@@ -43,6 +43,16 @@ def resolve_model(repo, filenames):
     return next((path for path in paths if path.is_file()), paths[0])
 
 
+def model_fingerprint(path):
+    """Cheap identity of a model file (name, size, mtime) for result-cache keys, so
+    replacing a model recomputes instead of serving stale results."""
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return None
+    return [Path(path).name, st.st_size, st.st_mtime_ns]
+
+
 def resolve_db(arg, repo):
     """Resolve the SQLite events DB path.
 
