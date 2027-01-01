@@ -10,6 +10,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -93,10 +94,16 @@ impl Reply {
 /// Run the receiver until the process is stopped.
 pub fn serve(port: u16, db: &Path, token_file: &Path) -> Result<()> {
     let token = read_token(token_file)?;
-    let mut conn = open_db(db)?;
+    let conn = open_db(db)?;
     let server = Server::http(("127.0.0.1", port)).map_err(|e| anyhow!("binding port {port}: {e}"))?;
     println!("receiving ring records on http://127.0.0.1:{port} into {}", db.display());
-    // One request at a time: there is a single writer, and batches are small.
+    run(&server, conn, token)
+}
+
+/// Each request gets its own thread, and only storing takes turns: reading a body can wait
+/// on a client whose network dropped, and that must not hold up the next request.
+fn run(server: &Server, conn: Connection, token: String) -> ! {
+    let shared = Arc::new((Mutex::new(conn), token));
     loop {
         let mut request = match server.recv() {
             Ok(request) => request,
@@ -106,8 +113,12 @@ pub fn serve(port: u16, db: &Path, token_file: &Path) -> Result<()> {
                 continue;
             }
         };
-        let reply = handle(&mut request, &mut conn, &token);
-        respond(request, reply);
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || {
+            let (conn, token) = &*shared;
+            let reply = handle(&mut request, conn, token);
+            respond(request, reply);
+        });
     }
 }
 
@@ -153,12 +164,14 @@ fn authorized(header: Option<&str>, token: &str) -> bool {
         .is_some_and(|given| Sha256::digest(given.trim()) == Sha256::digest(token))
 }
 
-fn handle(request: &mut Request, conn: &mut Connection, token: &str) -> Reply {
+fn handle(request: &mut Request, conn: &Mutex<Connection>, token: &str) -> Reply {
+    // A panic while storing rolled its transaction back, so the connection is still good.
+    let lock = || conn.lock().unwrap_or_else(PoisonError::into_inner);
     if !authorized(header(request, "Authorization"), token) {
         return Reply::error(401, "unauthorized");
     }
     match (request.method().clone(), request.url()) {
-        (Method::Get, "/v1/status") => match status(conn) {
+        (Method::Get, "/v1/status") => match status(&lock()) {
             Ok(body) => Reply::ok(body),
             Err(e) => storage_error(&e),
         },
@@ -168,7 +181,7 @@ fn handle(request: &mut Request, conn: &mut Connection, token: &str) -> Reply {
                 Ok(body) => body,
                 Err(reply) => return reply,
             };
-            receive(conn, &body)
+            receive(&mut lock(), &body)
         }
         _ => Reply::error(404, "not found"),
     }
@@ -510,20 +523,20 @@ mod tests {
         assert_eq!(read_token(&file).unwrap(), TOKEN);
     }
 
+    /// The real request loop on a free port, left running for the rest of the test process.
+    fn start(dir: &TempDb) -> std::net::SocketAddr {
+        let conn = dir.open();
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        std::thread::spawn(move || run(&server, conn, TOKEN.to_owned()));
+        addr
+    }
+
     /// Through a real socket: routing, auth and gzip as the phone sends them.
     #[test]
     fn serves_over_http() {
         let dir = TempDb::new("http");
-        let mut conn = dir.open();
-        let server = Server::http("127.0.0.1:0").unwrap();
-        let addr = server.server_addr().to_ip().unwrap();
-        let worker = std::thread::spawn(move || {
-            for _ in 0..4 {
-                let mut request = server.recv().unwrap();
-                let reply = handle(&mut request, &mut conn, TOKEN);
-                respond(request, reply);
-            }
-        });
+        let addr = start(&dir);
         let send = |method: &str, path: &str, token: &str, body: &[u8]| {
             let mut sock = TcpStream::connect(addr).unwrap();
             let head = format!(
@@ -546,6 +559,36 @@ mod tests {
         let stored = send("POST", "/v1/ring-data", TOKEN, &packed);
         assert!(stored.starts_with("HTTP/1.1 200") && stored.contains("\"events_inserted\":3"), "{stored}");
         assert!(send("GET", "/v1/status", TOKEN, b"").contains("\"events\":3"));
-        worker.join().unwrap();
+    }
+
+    /// The network dropped halfway through an upload, with and without a valid token.
+    #[test]
+    fn a_stalled_client_does_not_block_the_next_one() {
+        let dir = TempDb::new("stall");
+        let addr = start(&dir);
+        let stalled: Vec<_> = [TOKEN, "wrong"]
+            .iter()
+            .map(|token| {
+                let mut sock = TcpStream::connect(addr).unwrap();
+                let head = format!(
+                    "POST /v1/ring-data HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\
+                     Content-Length: 5000\r\n\r\n{{"
+                );
+                sock.write_all(head.as_bytes()).unwrap();
+                sock
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+
+        let mut sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let request = format!(
+            "GET /v1/status HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n"
+        );
+        sock.write_all(request.as_bytes()).unwrap();
+        let mut reply = String::new();
+        sock.read_to_string(&mut reply).expect("the next client should be answered");
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        drop(stalled);
     }
 }
