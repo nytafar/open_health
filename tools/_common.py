@@ -32,6 +32,17 @@ def resolve_models_dir(repo, required=None):
     return next((path for path in candidates if path.is_dir()), candidates[0])
 
 
+def resolve_model(repo, filenames):
+    """First installed model among ``filenames`` (in order of preference).
+
+    Oura renames the files with every release, so a runner lists each version whose
+    interface it knows. Falls back to the first name, so the caller's "not found"
+    message names the preferred file.
+    """
+    paths = [resolve_models_dir(repo, name) / name for name in filenames]
+    return next((path for path in paths if path.is_file()), paths[0])
+
+
 def resolve_db(arg, repo):
     """Resolve the SQLite events DB path.
 

@@ -4,7 +4,7 @@
 Decodes the `cva_raw_ppg_data` events (BLE tag 0x81) the ring emits when the
 `cva_ppg` (CAP_CVA_PPG_SAMPLER, id 13) feature is enabled, reconstructs the PPG
 waveform, segments it the way the app does (groups of 1500 samples), and runs
-Oura's decrypted `cva_2_1_0.pt` model.
+Oura's decrypted `cva_2_1_0.pt` or `cva_1_3_0.pt` model.
 
 Decode: each 0x81 body is a stateful delta stream. Byte 0x80 marks the next
 three bytes as a signed 24-bit absolute ADC sample; every other byte is a signed
@@ -16,6 +16,14 @@ Model I/O (from CardiovascularAgeV2Model in the decompiled app):
   forward(ppg_segments [n,1500] f32, demographics [1,5] f32)
     demographics = [sex(-1 F / +1 M / 0 other), height_m, age_years, ring_size, weight_kg]
   -> (daily_cva, quality, raw_quality, daily_pwv, ppg_segment_metrics[n,11])
+
+cva_1_3_0 (still shipped in app 7.36) has the same outputs but takes
+  forward(ppg_segments [n,1500], sampling_rates [n,1], timestamps [n,1], demographics [1,4])
+    demographics = [sex, height_m, age_years, ring_size]
+and accepts 50 Hz only: rings that sample faster (Ring 5, ~140 Hz) need cva_2_1_0.
+
+cva_2_1_5 is NOT a drop-in for 2_1_0: it takes 128-d embeddings from
+ppg_foundation_1_0_4, which the app downloads at runtime and does not ship in the APK.
 
 NOTE: daily_cva tracks the input age (it is a *vascular* age anchored to your
 chronological age and adjusted by PPG morphology), so pass real demographics for a
@@ -32,12 +40,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from _common import resolve_db, resolve_models_dir
+from _common import resolve_db, resolve_model
 
 REPO = Path(__file__).resolve().parent.parent
-MODEL_NAME = "cva_2_1_0.pt"
-MODEL = resolve_models_dir(REPO, MODEL_NAME) / MODEL_NAME
+MODEL = resolve_model(REPO, ["cva_2_1_0.pt", "cva_1_3_0.pt"])
 SEG_LEN = 1500          # samples per segment (hard model constant)
+CVA_1_3_HZ = 50         # the only sampling rate cva_1_3_0 accepts
 GAP_DS = 20             # >2 s (deciseconds) splits two PPG measurements
 
 
@@ -63,7 +71,14 @@ def decode_cva_ppg_bodies(bodies):
     return np.asarray(samples, dtype=np.float32)
 
 
-def build_segments(db, since_ds):
+def sample_rate(n_samples, first_ds, last_ds):
+    """Approximate rate of one burst. Slightly high: the last packet has no duration."""
+    return n_samples / max((last_ds - first_ds) / 10, 0.1)
+
+
+def build_segments(db, since_ds, hz=None):
+    """1500-sample segments, their ring timestamps and the number of bursts. With `hz`,
+    bursts sampled at another rate are left out."""
     con = sqlite3.connect(str(db))
     rows = con.execute(
         "SELECT ring_timestamp, body FROM events WHERE tag=129 AND ring_timestamp>? "
@@ -82,12 +97,17 @@ def build_segments(db, since_ds):
             cur = []
         cur.append(i)
     runs.append(cur)
-    segs = []
+    segs, seg_ts = [], []
     for run in runs:
         wave = decode_cva_ppg_bodies([rows[k][1] for k in run])
+        if hz and len(wave) >= SEG_LEN:
+            rate = sample_rate(len(wave), ts[run[0]], ts[run[-1]])
+            if not 0.9 * hz <= rate <= 1.2 * hz:
+                continue
         for s in range(0, len(wave) - SEG_LEN + 1, SEG_LEN):
             segs.append(wave[s : s + SEG_LEN])
-    return segs, len(runs)
+            seg_ts.append(int(ts[run[0]]))
+    return segs, seg_ts, len(runs)
 
 
 def load_profile(db):
@@ -123,21 +143,30 @@ def main():
     args.weight = float(pick(args.weight, "weight_kg", 75.0))
     args.ring = float(pick(args.ring, "ring_size", 10.0))
 
-    segs, n_runs = build_segments(db, args.since_cursor)
+    is_v1 = MODEL.name.startswith("cva_1_")
+    segs, seg_ts, n_runs = build_segments(db, args.since_cursor, hz=CVA_1_3_HZ if is_v1 else None)
+    if not segs and is_v1:
+        sys.exit(f"no full {SEG_LEN}-sample PPG segment at {CVA_1_3_HZ} Hz ({n_runs} measurement runs); "
+                 "faster rings need cva_2_1_0.pt")
     if not segs:
         sys.exit(f"no full {SEG_LEN}-sample PPG segment available ({n_runs} measurement runs, all too short)")
     ppg = torch.tensor(np.stack(segs), dtype=torch.float32)
     sex = {"F": -1.0, "M": 1.0, "O": 0.0}[args.sex]
-    demo = torch.tensor([[sex, args.height, args.age, args.ring, args.weight]], dtype=torch.float32)
-
     m = torch.jit.load(str(MODEL), map_location="cpu").eval()
     with torch.no_grad():
-        cva, quality, raw_quality, pwv, seg_metrics = m(ppg, demo)
+        if is_v1:
+            n = len(segs)
+            demo = torch.tensor([[sex, args.height, args.age, args.ring]], dtype=torch.float32)
+            cva, quality, raw_quality, pwv, seg_metrics = m(
+                ppg, torch.full((n, 1), CVA_1_3_HZ), torch.tensor(seg_ts).reshape(n, 1), demo)
+        else:
+            demo = torch.tensor([[sex, args.height, args.age, args.ring, args.weight]], dtype=torch.float32)
+            cva, quality, raw_quality, pwv, seg_metrics = m(ppg, demo)
 
     if args.json:
         import json
         print(json.dumps({
-            "segments": int(ppg.shape[0]), "measurements": n_runs,
+            "model": MODEL.stem, "segments": int(ppg.shape[0]), "measurements": n_runs,
             "vascular_age": round(cva.item(), 1), "chronological_age": args.age,
             "pwv_ms": round(pwv.item(), 2),
             "quality": round(quality.item()), "raw_quality": round(raw_quality.item(), 2),

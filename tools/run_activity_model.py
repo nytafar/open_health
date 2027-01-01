@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Oura automatic_activity_detection 3.1.11 with Android-parity inputs.
+"""Run Oura automatic_activity_detection (3.1.11 to 3.1.15) with Android-parity inputs.
 
 The official Android app evaluates one local calendar day at a time and feeds
 the 12-column step-motion series produced by steps_motion_decoder. Those details
@@ -16,17 +16,18 @@ from pathlib import Path
 
 import torch
 
-from _common import resolve_db, resolve_models_dir
+from _common import resolve_db, resolve_model
 from activity_features import decoder_to_aad, unpack_real_step
 from epoch_time import build_epochs, clock_events_relation, is_dated, make_unix_s
 
 warnings.filterwarnings("ignore", message=".*searchsorted.*")
 
 REPO = Path(__file__).resolve().parent.parent
-MODEL_NAME = "automatic_activity_detection_3_1_11.pt"
-MODEL = resolve_models_dir(REPO, MODEL_NAME) / MODEL_NAME
+# Newest first. 3.1.15 is what app 7.36 runs.
+MODEL_NAMES = [f"automatic_activity_detection_{v}.pt" for v in ("3_1_15", "3_1_12", "3_1_11")]
+MODEL = resolve_model(REPO, MODEL_NAMES)
 STEP_MODEL = MODEL.parent / "steps_motion_decoder_2_0_0.pt"
-MODEL_VERSION = "3.1.11"
+MODEL_VERSION = MODEL.stem.removeprefix("automatic_activity_detection_").replace("_", ".")
 
 BEHAVIOR = {
     -1: "nothing", 0: "<empty>", 1: "badminton", 2: "boxing", 3: "crossCountrySkiing",
@@ -171,6 +172,20 @@ def decode_stepmotion(db, unix_seconds, enabled, epochs):
                   for ts, values in zip(out_ts.flatten().tolist(), out_data.tolist()))
 
 
+def settings_args(model, threshold, min_duration):
+    """The trailing forward() arguments, which changed in 3.1.15.
+
+    Up to 3.1.12: three scalars (probability threshold, minimum minutes, allow non-wear).
+    From 3.1.15: one [1, 7] `global_settings` row, NaN meaning the model's own default:
+    [workout threshold, predicted-activity threshold, minimum minutes, allow non-wear,
+    confidence delta (segment), confidence delta (workout), "nothing" veto floor].
+    """
+    if any(arg.name == "global_settings" for arg in model.forward.schema.arguments):
+        nan = float("nan")
+        return (torch.tensor([[threshold, nan, min_duration, 0.0, nan, nan, nan]]),)
+    return torch.tensor(threshold), torch.tensor(min_duration), torch.tensor(0.0)
+
+
 def run_day(model, day, day_start_min, signals, steps, args):
     day_end_min = day_start_min + 24 * 60
 
@@ -197,7 +212,7 @@ def run_day(model, day, day_start_min, signals, steps, args):
         workouts, _, _ = model(
             context, user, tensor(met, 2), tensor(step_rows, 12), tensor(motion, 9, (lo, hi)),
             tensor(temperature, 2, (lo, hi)), tensor(heart_rate, 2, (lo, hi)), None, None,
-            torch.tensor(args.threshold), torch.tensor(args.min_duration), torch.tensor(0.0),
+            *settings_args(model, args.threshold, args.min_duration),
         )
 
     sessions = []

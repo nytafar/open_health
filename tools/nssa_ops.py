@@ -54,7 +54,8 @@ def native():
     if not lib.is_file():
         try:
             cache.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory() as tmp:
+            # Inside the cache: os.replace cannot cross file systems, and /tmp is often another one.
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 out = Path(tmp) / lib.name
                 subprocess.run([os.environ.get("CC", "cc"), "-O2", "-ffp-contract=off", "-shared", "-fPIC",
                                 str(C_SOURCE), "-o", str(out), "-lm"],
